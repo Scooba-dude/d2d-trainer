@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BackIcon } from '../components/Icons'
 import { PlayerControls } from '../components/PlayerControls'
 import { db, getSetting, setSetting } from '../db/db'
-import { hasWebGPU, iosVersion, isStandalone } from '../lib/device'
+import { iosVersion, isStandalone, webgpuInfo, type WebGPUInfo } from '../lib/device'
 import { saveFile } from '../lib/files'
 import { getPlayer, type PlayerTrack } from '../lib/player'
 import { navigate } from '../lib/route'
@@ -12,28 +12,43 @@ import { getStorageStatus } from '../lib/storage'
 import { keepScreenOn } from '../lib/wakeLock'
 import {
   ENGINES,
+  ENGINE_ORDER,
   LAB_BG_ID,
   LAB_BG_VERSION,
   LAB_KOKORO_ID,
-  SAMPLE_SENTENCES,
+  SAMPLE_VERSION,
+  describeStage,
   friendlyKokoroError,
+  mb,
   makeBackgroundTestAudio,
   runKokoroTest,
   type Engine,
+  type EngineId,
   type KokoroResult,
   type KokoroStage,
 } from './labTasks'
 
 type YesNo = 'yes' | 'no' | 'skip'
-type SavedKokoro = Omit<KokoroResult, 'blob'> & { at: string }
+// Results saved before the longer sample have no sentence counts.
+type SavedKokoro = Omit<KokoroResult, 'blob' | 'sentences' | 'retried' | 'broken' | 'cutOff' | 'sample'> &
+  Partial<Pick<KokoroResult, 'sentences' | 'retried' | 'broken' | 'cutOff' | 'sample'>> & { at: string }
+
+/** What's saved while a voice test runs, so a crash can say where it stopped. */
+interface RunningNote {
+  engine: EngineId
+  stage?: string
+  hidden?: boolean
+}
+
+const sampleTrackId = (id: EngineId) => `${LAB_KOKORO_ID}:${id}`
 
 interface LabResults {
   bgKeptPlaying?: YesNo
   bgLockControls?: YesNo
   bgOtherApp?: YesNo
   filesPlayback?: YesNo
-  kokoro?: Partial<Record<Engine['id'], SavedKokoro>>
-  kokoroErrors?: Partial<Record<Engine['id'], string>>
+  kokoro?: Partial<Record<EngineId, SavedKokoro>>
+  kokoroErrors?: Partial<Record<EngineId, string>>
   crashes?: string[]
 }
 
@@ -54,7 +69,8 @@ function fmtMinutes(sec: number): string {
   return `${m} minute${m === 1 ? '' : 's'}`
 }
 
-function verdict(speed: number): { text: string; cls: string } {
+function verdict(speed: number, soundBroken = false): { text: string; cls: string } {
+  if (soundBroken) return { text: 'Speed check only: the sound came out broken.', cls: 'pink' }
   if (speed >= 1.5) return { text: 'Good: fast enough for everyday use.', cls: 'ok' }
   if (speed >= 0.5) return { text: 'Workable: longer tracks will take a while to make.', cls: 'pink' }
   return { text: "Too slow for long tracks. I'll suggest an alternative.", cls: 'bad' }
@@ -65,17 +81,19 @@ export function LabScreen() {
   const [bgTrack, setBgTrack] = useState<PlayerTrack | null>(null)
   const [bgProgress, setBgProgress] = useState<number | null>(null)
   const [bgError, setBgError] = useState<string | null>(null)
-  const [webgpu, setWebgpu] = useState<boolean | null>(null)
+  const [webgpu, setWebgpu] = useState<WebGPUInfo | null>(null)
   const [running, setRunning] = useState<Engine | null>(null)
   const [stage, setStage] = useState<KokoroStage | null>(null)
   const [kError, setKError] = useState<{ text: string; detail: string } | null>(null)
-  const [kTrack, setKTrack] = useState<PlayerTrack | null>(null)
+  const [kTracks, setKTracks] = useState<Partial<Record<EngineId, PlayerTrack>>>({})
   const [crashNotice, setCrashNotice] = useState<string | null>(null)
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'manual'>('idle')
   const [copyText, setCopyText] = useState('')
   const [persisted, setPersisted] = useState<boolean | null>(null)
   const [saving, setSaving] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  // Where the running test is, saved about once a second (see onStage).
+  const runningRef = useRef<(RunningNote & { lastWrite: number; lastStage?: string }) | null>(null)
   // Latest results, so updates made after a long await never overwrite newer answers.
   const resultsRef = useRef<LabResults>({})
 
@@ -83,11 +101,13 @@ export function LabScreen() {
     void (async () => {
       const saved = await getSetting<LabResults>(RESULTS_KEY, {})
       // If a voice test was running when the app last closed, the phone probably stopped it.
-      const wasRunning = await getSetting<{ engine: Engine['id']; hidden?: boolean } | null>(RUNNING_KEY, null)
+      const wasRunning = await getSetting<RunningNote | null>(RUNNING_KEY, null)
       if (wasRunning) {
+        const label = ENGINES[wasRunning.engine]?.label ?? 'Voice'
+        const where = wasRunning.stage ? ` ${wasRunning.stage}` : ''
         const note = wasRunning.hidden
-          ? `${ENGINES[wasRunning.engine].label} test was stopped by the phone while the screen was locked or the app was in the background.`
-          : `${ENGINES[wasRunning.engine].label} test stopped unexpectedly (the phone may have run out of memory).`
+          ? `${label} test was stopped by the phone${where}, after the screen locked or the app went into the background.`
+          : `${label} test stopped unexpectedly${where} (the phone may have run out of memory).`
         saved.crashes = [...(saved.crashes ?? []), note]
         await setSetting(RESULTS_KEY, saved)
         await db.settings.delete(RUNNING_KEY)
@@ -97,10 +117,16 @@ export function LabScreen() {
       setResults(saved)
       const bg = await db.audio.get(LAB_BG_ID)
       if (bg && bg.textHash === LAB_BG_VERSION) setBgTrack({ id: LAB_BG_ID, title: 'Background test (10 min)', blob: bg.blob })
-      const k = await db.audio.get(LAB_KOKORO_ID)
-      if (k) setKTrack({ id: LAB_KOKORO_ID, title: 'Kokoro voice sample', blob: k.blob })
+      // One voice sample per engine, to compare how they sound.
+      await db.audio.delete(LAB_KOKORO_ID) // the single sample from the first round
+      const tracks: Partial<Record<EngineId, PlayerTrack>> = {}
+      for (const id of ENGINE_ORDER) {
+        const k = await db.audio.get(sampleTrackId(id))
+        if (k) tracks[id] = { id: sampleTrackId(id), title: `Voice sample: ${ENGINES[id].label}`, blob: k.blob }
+      }
+      setKTracks(tracks)
     })()
-    void hasWebGPU().then(setWebgpu)
+    void webgpuInfo().then(setWebgpu)
     void getStorageStatus().then((s) => setPersisted(s.supported ? s.persisted : null))
     // Leaving this screen stops a running voice test (noted in the results).
     return () => abortRef.current?.abort(LEFT_SCREEN)
@@ -142,17 +168,40 @@ export function LabScreen() {
     }
   }
 
+  function saveRunning() {
+    const r = runningRef.current
+    if (!r) return
+    r.lastWrite = performance.now()
+    const note: RunningNote = { engine: r.engine, stage: r.stage, hidden: r.hidden }
+    void setSetting(RUNNING_KEY, note)
+  }
+
+  // Shows the stage, and saves it (at most about once a second, and whenever
+  // the stage changes) so that if the phone closes the app we know where.
+  function onStage(s: KokoroStage) {
+    setStage(s)
+    const r = runningRef.current
+    if (!r) return
+    r.stage = describeStage(s)
+    if (s.stage !== r.lastStage || performance.now() - r.lastWrite > 1000) {
+      r.lastStage = s.stage
+      saveRunning()
+    }
+  }
+
   async function onRunKokoro(engine: Engine) {
     if (running) return
     // Keep the screen on, requested straight from the tap. If the phone still
     // locks or the app is hidden, the timing would include the paused time.
     const release = keepScreenOn()
     let wentHidden = false
+    // Remember whether the app is in the background right now, so a crash
+    // note can say whether the phone closed it there or on screen.
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        wentHidden = true
-        void setSetting(RUNNING_KEY, { engine: engine.id, hidden: true })
-      }
+      const hidden = document.visibilityState === 'hidden'
+      if (hidden) wentHidden = true
+      if (runningRef.current) runningRef.current.hidden = hidden
+      saveRunning()
     }
     document.addEventListener('visibilitychange', onVisibility)
     setKError(null)
@@ -161,18 +210,20 @@ export function LabScreen() {
     setStage(null)
     const ac = new AbortController()
     abortRef.current = ac
-    await setSetting(RUNNING_KEY, { engine: engine.id })
+    runningRef.current = { engine: engine.id, lastWrite: 0 }
+    saveRunning()
     try {
-      const r = await runKokoroTest(engine, setStage, ac.signal)
+      const r = await runKokoroTest(engine, onStage, ac.signal)
       if (wentHidden) {
         setKError({ text: HIDDEN_NOTE, detail: 'screen locked or app hidden during the test' })
         await updateResults((cur) => ({ kokoroErrors: { ...(cur.kokoroErrors ?? {}), [engine.id]: HIDDEN_NOTE } }))
         return
       }
       const { blob, ...rest } = r
-      await db.audio.put({ trackId: LAB_KOKORO_ID, textHash: engine.id, voice: 'af_heart', blob, durationSec: r.audioSec, createdAt: Date.now() })
-      getPlayer().unload(LAB_KOKORO_ID)
-      setKTrack({ id: LAB_KOKORO_ID, title: 'Kokoro voice sample', blob })
+      const trackId = sampleTrackId(engine.id)
+      await db.audio.put({ trackId, textHash: engine.id, voice: 'af_heart', blob, durationSec: r.audioSec, createdAt: Date.now() })
+      getPlayer().unload(trackId)
+      setKTracks((cur) => ({ ...cur, [engine.id]: { id: trackId, title: `Voice sample: ${engine.label}`, blob } }))
       await updateResults((cur) => {
         const errs = { ...(cur.kokoroErrors ?? {}) }
         delete errs[engine.id]
@@ -194,6 +245,7 @@ export function LabScreen() {
     } finally {
       document.removeEventListener('visibilitychange', onVisibility)
       release()
+      runningRef.current = null
       await db.settings.delete(RUNNING_KEY)
       setRunning(null)
       setStage(null)
@@ -211,10 +263,11 @@ export function LabScreen() {
       'D2D Trainer: Phase 1 test results',
       `App version: ${__BUILD_ID__}`,
       `iOS: ${iosVersion() ?? 'not iOS'} | opened as installed app: ${isStandalone() ? 'yes' : 'no'}`,
-      `Graphics chip (WebGPU): ${webgpu ? 'available' : 'not available'} | storage protected: ${persisted == null ? 'unknown' : persisted ? 'yes' : 'no'}`,
+      `Graphics chip (WebGPU): ${webgpu?.available ? 'available' : 'not available'} | half precision (shader-f16): ${webgpu?.f16 ? 'yes' : 'no'} | storage protected: ${persisted == null ? 'unknown' : persisted ? 'yes' : 'no'}`,
+      `Processor cores reported: ${navigator.hardwareConcurrency ?? 'unknown'} | cross-origin isolated: ${self.crossOriginIsolated ? 'yes' : 'no'}`,
       `Browser: ${navigator.userAgent}`,
       '',
-      '(iOS 26 and later still report 18.6 above: please also type your iOS version from Settings > General > About.)',
+      '(If the iOS version above looks wrong, please type yours from Settings > General > About.)',
       '',
       'Test 1: screen locked',
       `- Kept playing with the screen locked: ${yn(results.bgKeptPlaying)}`,
@@ -224,13 +277,16 @@ export function LabScreen() {
       '',
       'Test 2: voice speed',
     ]
-    for (const id of ['standard', 'fast'] as const) {
+    for (const id of ENGINE_ORDER) {
       const k = results.kokoro?.[id]
       const err = results.kokoroErrors?.[id]
       if (k)
         lines.push(
           `- ${ENGINES[id].label}: speed ${k.speed.toFixed(2)}x real time; load ${fmtSec(k.loadMs)}; warm-up ${fmtSec(k.warmupMs ?? 0)}; ` +
-            `${k.audioSec.toFixed(1)} s of speech made in ${fmtSec(k.genMs)}; MP3 in ${fmtSec(k.mp3Ms)} (${Math.round(k.mp3Bytes / 1024)} KB)`,
+            `${k.audioSec.toFixed(1)} s of speech made in ${fmtSec(k.genMs)}; MP3 in ${fmtSec(k.mp3Ms)} (${Math.round(k.mp3Bytes / 1024)} KB)` +
+            (k.sample === SAMPLE_VERSION
+              ? `; ${k.sentences} sentences: ${k.retried ?? 0} remade, ${k.broken ?? 0} still broken, ${k.cutOff ?? 0} cut out partway`
+              : ' (earlier, shorter sample)'),
         )
       if (err) lines.push(`- ${ENGINES[id].label} error: ${err}`)
       if (!k && !err) lines.push(`- ${ENGINES[id].label}: not run`)
@@ -255,19 +311,20 @@ export function LabScreen() {
   const stageText = (() => {
     if (!running) return ''
     if (!stage) return 'Starting…'
+    const which = (n: number, of: number) => (of > 1 ? ` (engine ${n} of ${of})` : '')
     switch (stage.stage) {
-      case 'downloading': {
-        const mb = (b: number) => Math.round(b / 1024 / 1024)
+      case 'downloading':
         return stage.loadedBytes > 0
           ? `Getting the voice (downloads the first time only): ${mb(stage.loadedBytes)} of ${mb(stage.totalBytes)} MB`
           : 'Getting the voice ready…'
-      }
+      case 'saving':
+        return 'Saving the voice to the phone…'
       case 'loading':
-        return 'Loading the voice into memory…'
+        return `Loading the voice into memory${which(stage.engineNo, stage.engines)}…`
       case 'warming':
-        return 'Warming up the voice…'
+        return `Warming up the voice${which(stage.engineNo, stage.engines)}…`
       case 'generating':
-        return stage.sentence === 0 ? 'Making speech…' : `Making speech… (${stage.sentence} of ${SAMPLE_SENTENCES} sentences done)`
+        return stage.sentence === 0 ? 'Making speech…' : `Making speech… (${stage.sentence} of ${stage.of} sentences done)`
       case 'encoding':
         return 'Saving as MP3…'
     }
@@ -277,10 +334,24 @@ export function LabScreen() {
     stage?.stage === 'downloading' && stage.totalBytes > 0
       ? stage.loadedBytes / stage.totalBytes
       : stage?.stage === 'generating'
-        ? stage.sentence / SAMPLE_SENTENCES
+        ? stage.sentence / stage.of
         : stage?.stage === 'encoding'
           ? 1
           : null
+
+  // Whether this phone can run an engine at all (null while still checking).
+  const canRun = (e: Engine): boolean | null => {
+    if (e.needs === 'nothing') return true
+    if (webgpu == null) return null
+    return e.needs === 'webgpu' ? webgpu.available : webgpu.available && webgpu.f16
+  }
+
+  const ENGINE_HINT: Record<EngineId, string> = {
+    standard: 'The same test as last time, with a longer sample. Takes about 3 minutes.',
+    standard2: 'Two copies of the voice share the work. No extra download.',
+    fastHalf: 'A speed check of the graphics chip with a smaller voice. Its sound is known to cut out partway through sentences, so only the speed counts.',
+    fast: 'Optional, and last: this one closed the app last time. If it does again, the app will now say where.',
+  }
 
   const YesNoRow = ({ q, field, allowSkip }: { q: string; field: keyof LabResults; allowSkip?: boolean }) => (
     <div className="result-row">
@@ -372,13 +443,16 @@ export function LabScreen() {
       <h2>Test 2: How fast your phone makes speech</h2>
       <div className="card">
         <p>
-          This makes about 30 seconds of speech with the Kokoro voice and times it. The first run downloads the voice once,
-          so use Wi-Fi. <strong>Stay on this screen until it finishes</strong>: the screen stays on by itself, and locking
-          the phone or switching apps spoils the timing.
+          Each test makes about 80 seconds of speech with the Kokoro voice and times it. The first run of each downloads its
+          voice once, so use Wi-Fi. <strong>Stay on this screen until it finishes</strong>: the screen stays on by itself, and
+          locking the phone or switching apps spoils the timing.
         </p>
+        <p className="muted">Run them in order, top to bottom.</p>
         <div className="status">
           <span>Graphics chip (WebGPU)</span>
-          <strong className={webgpu ? 'ok' : 'muted'}>{webgpu == null ? 'checking…' : webgpu ? 'Available' : 'Not available'}</strong>
+          <strong className={webgpu?.available ? 'ok' : 'muted'}>
+            {webgpu == null ? 'checking…' : !webgpu.available ? 'Not available' : webgpu.f16 ? 'Available' : 'Available (no half precision)'}
+          </strong>
         </div>
 
         {crashNotice && (
@@ -390,7 +464,9 @@ export function LabScreen() {
 
         {running ? (
           <>
-            <p style={{ marginTop: 12, fontWeight: 600 }}>{stageText}</p>
+            <p style={{ marginTop: 12, fontWeight: 600 }}>
+              {running.label}: {stageText}
+            </p>
             {stageFraction != null && (
               <div className="progress">
                 <div style={{ width: `${Math.round(Math.min(1, stageFraction) * 100)}%` }} />
@@ -402,13 +478,31 @@ export function LabScreen() {
           </>
         ) : (
           <div className="btn-stack" style={{ marginTop: 12 }}>
-            <button type="button" className="btn primary" onClick={() => void onRunKokoro(ENGINES.standard)}>
-              Run Standard test ({ENGINES.standard.downloadMB} MB first time)
-            </button>
-            <button type="button" className="btn" disabled={!webgpu} onClick={() => void onRunKokoro(ENGINES.fast)}>
-              Run Fast test ({ENGINES.fast.downloadMB} MB first time)
-            </button>
-            {!webgpu && webgpu != null && <p className="muted small">The Fast test needs the graphics chip, which isn't available here.</p>}
+            {ENGINE_ORDER.map((id, i) => {
+              const e = ENGINES[id]
+              const ok = canRun(e)
+              const done = results.kokoro?.[id]?.sample === SAMPLE_VERSION
+              return (
+                <div key={id}>
+                  <button
+                    type="button"
+                    className={`btn ${i === 0 && !done ? 'primary' : ''}`}
+                    disabled={ok !== true}
+                    onClick={() => void onRunKokoro(e)}
+                  >
+                    {i + 1}. {done ? 'Run again: ' : 'Run '}
+                    {e.label}
+                  </button>
+                  <p className="muted small" style={{ margin: '6px 4px 4px' }}>
+                    {ok === false
+                      ? e.needs === 'webgpu-f16'
+                        ? "This phone's graphics chip can't do half-precision maths, so this test can't run here."
+                        : "This test needs the graphics chip, which isn't available here."
+                      : `${ENGINE_HINT[id]}${id !== 'standard2' ? ` ${e.downloadMB} MB download the first time.` : ''}`}
+                  </p>
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -424,7 +518,7 @@ export function LabScreen() {
 
         {!running &&
           !kError &&
-          (['standard', 'fast'] as const).map((id) =>
+          ENGINE_ORDER.map((id) =>
             results.kokoroErrors?.[id] ? (
               <p key={id} className="muted small" style={{ marginTop: 12 }}>
                 Last {ENGINES[id].label} try: {results.kokoroErrors[id]}
@@ -432,13 +526,15 @@ export function LabScreen() {
             ) : null,
           )}
 
-        {(['standard', 'fast'] as const).map((id) => {
+        {ENGINE_ORDER.map((id) => {
           const k = results.kokoro?.[id]
           if (!k) return null
-          const v = verdict(k.speed)
+          const v = verdict(k.speed, (k.cutOff ?? 0) > 0 || (k.broken ?? 0) > 0)
+          const track = kTracks[id]
           return (
-            <div key={id} style={{ marginTop: 16 }}>
+            <div key={id} style={{ marginTop: 20 }}>
               <strong>{ENGINES[id].label} result</strong>
+              {k.sample !== SAMPLE_VERSION && <span className="muted small"> (earlier, shorter sample)</span>}
               <div className="stat-grid">
                 <span>Speed</span>
                 <span className={`v ${v.cls}`}>{k.speed.toFixed(2)}× real time</span>
@@ -455,21 +551,25 @@ export function LabScreen() {
                 {v.text}
               </p>
               <p className="muted">A 10-minute track would take about {fmtMinutes(600 / k.speed)} to make.</p>
+              {(k.broken ?? 0) > 0 && (
+                <p className="bad">
+                  {k.broken} of {k.sentences} sentences came out broken and are silent in the sample.
+                </p>
+              )}
+              {(k.cutOff ?? 0) > 0 && (
+                <p className="bad">
+                  In {k.cutOff} of {k.sentences} sentences the voice cut out partway, so this voice isn't usable as it is.
+                </p>
+              )}
+              {track && <PlayerControls track={track} />}
             </div>
           )
         })}
-
-        {kTrack && (
-          <>
-            <p style={{ marginTop: 12, fontWeight: 600 }}>Listen to the sample:</p>
-            <PlayerControls track={kTrack} />
-          </>
-        )}
       </div>
 
       {/* ---------------- Report ---------------- */}
       <h2>Send me your results</h2>
-      <p className="muted">When you've done both tests, copy the results and paste them into our chat.</p>
+      <p className="muted">When you've done the tests, copy the results and paste them into our chat.</p>
       <button type="button" className="btn primary" onClick={onCopy}>
         Copy results
       </button>

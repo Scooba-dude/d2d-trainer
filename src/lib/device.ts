@@ -13,26 +13,35 @@ export function isIOS(): boolean {
 }
 
 /**
- * e.g. '18.4' from the user agent, or null if not iOS. Approximate: iOS 26 and
- * later still report 18.6 here, so ask the user when the exact version matters.
+ * e.g. '18.4' or '27.2', or null if not iOS. From iOS 26 on, Safari freezes the
+ * "iPhone OS 18_x" part of the user agent, but its "Version/27.2" part is real.
  */
-export function iosVersion(): string | null {
-  const m = /OS (\d+)_(\d+)(?:_(\d+))? like Mac OS X/.exec(navigator.userAgent)
-  if (m) return `${m[1]}.${m[2]}${m[3] ? '.' + m[3] : ''}`
-  if (isIOS()) {
-    const v = /Version\/(\d+(?:\.\d+)*)/.exec(navigator.userAgent)
-    return v ? v[1] : 'unknown'
+export function iosVersion(ua: string = navigator.userAgent): string | null {
+  const os = /OS (\d+)_(\d+)(?:_(\d+))? like Mac OS X/.exec(ua)
+  const safari = /Version\/(\d+(?:\.\d+)*)/.exec(ua)
+  if (os) {
+    if (safari && Number(safari[1].split('.')[0]) >= 26) return safari[1]
+    return `${os[1]}.${os[2]}${os[3] ? '.' + os[3] : ''}`
   }
+  if (isIOS()) return safari ? safari[1] : 'unknown'
   return null
 }
 
-export async function hasWebGPU(): Promise<boolean> {
+export interface WebGPUInfo {
+  available: boolean
+  /** Half-precision maths on the graphics chip ("shader-f16"), needed by the half-size voice. */
+  f16: boolean
+}
+
+export async function webgpuInfo(): Promise<WebGPUInfo> {
   try {
-    const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-    if (!gpu) return false
-    return (await gpu.requestAdapter()) != null
+    const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ features: ReadonlySet<string> } | null> } }).gpu
+    if (!gpu) return { available: false, f16: false }
+    const adapter = await gpu.requestAdapter()
+    if (!adapter) return { available: false, f16: false }
+    return { available: true, f16: adapter.features.has('shader-f16') }
   } catch {
-    return false
+    return { available: false, f16: false }
   }
 }
 
