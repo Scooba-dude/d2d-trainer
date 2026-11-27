@@ -1,0 +1,434 @@
+/* Black background, white text, pink highlights. Large type and big tap targets
+   so it's usable one-handed and readable in a car. */
+:root {
+  --bg: #000000;
+  --text: #ffffff;
+  --pink: #ff2d95;
+  /* Text on a pink fill is black: white on this pink is too low-contrast. */
+  --on-pink: #000000;
+  --muted: #b3b3b3;
+  --surface: #0f0f0f;
+  --surface-2: #1a1a1a;
+  --border: #333333;
+  --danger: #ff6b6b;
+  --ok: #4ade80;
+  --radius: 16px;
+  --tap: 56px;
+  color-scheme: dark;
+  font-size: 20px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, 'Segoe UI', Roboto, sans-serif;
+  line-height: 1.4;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--pink);
+  outline-offset: 2px;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+.screen {
+  flex: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: calc(env(safe-area-inset-top) + 16px) max(16px, env(safe-area-inset-right)) 32px max(16px, env(safe-area-inset-left));
+}
+
+.screen-inner {
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+h1 {
+  font-size: 1.7rem;
+  line-height: 1.15;
+  margin: 0 0 4px;
+}
+
+h2 {
+  font-size: 1.2rem;
+  margin: 28px 0 10px;
+}
+
+p {
+  margin: 0 0 12px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 0.8rem;
+}
+
+.header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+/* ---------- Bottom tab bar ---------- */
+.tabbar {
+  display: flex;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.tab {
+  flex: 1;
+  min-height: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 6px 0;
+  cursor: pointer;
+}
+
+.tab svg {
+  width: 28px;
+  height: 28px;
+}
+
+.tab[aria-current='page'] {
+  color: var(--pink);
+}
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--tap);
+  padding: 0 20px;
+  border-radius: 14px;
+  border: 2px solid var(--pink);
+  background: transparent;
+  color: var(--text);
+  font-size: 1.05rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+
+.btn svg {
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+
+.btn.primary {
+  background: var(--pink);
+  color: var(--on-pink);
+}
+
+.btn.quiet {
+  border-color: var(--border);
+}
+
+.btn.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn:disabled {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+}
+
+.btn + .btn,
+.btn-stack > * + * {
+  margin-top: 12px;
+}
+
+.btn-row {
+  display: flex;
+  gap: 12px;
+}
+
+.btn-row > .btn {
+  margin-top: 0;
+  /* Let buttons in a row shrink so the row never overflows a narrow phone. */
+  min-width: 0;
+  padding: 0 10px;
+}
+
+.icon-btn {
+  width: var(--tap);
+  height: var(--tap);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  flex: none;
+}
+
+.icon-btn svg {
+  width: 28px;
+  height: 28px;
+}
+
+/* ---------- Cards ---------- */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+
+.card + .card {
+  margin-top: 12px;
+}
+
+.card.accent {
+  border-color: var(--pink);
+}
+
+.streak-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.streak-card .label {
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.streak-num {
+  font-size: 2.6rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--pink);
+  text-align: right;
+}
+
+.streak-best {
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-align: right;
+  margin-top: 4px;
+}
+
+/* ---------- Status lines ---------- */
+.status {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.status:last-child {
+  border-bottom: none;
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.bad {
+  color: var(--danger);
+}
+
+.pink {
+  color: var(--pink);
+}
+
+.notice {
+  border: 1px solid var(--pink);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+
+.error-box {
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin: 12px 0;
+  color: var(--text);
+}
+
+.error-box strong {
+  color: var(--danger);
+}
+
+/* ---------- Progress ---------- */
+.progress {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  overflow: hidden;
+  margin: 10px 0;
+}
+
+.progress > div {
+  height: 100%;
+  background: var(--pink);
+  transition: width 0.2s;
+}
+
+/* ---------- Player ---------- */
+.player {
+  margin-top: 12px;
+}
+
+.player-time {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+input[type='range'] {
+  width: 100%;
+  accent-color: var(--pink);
+  height: var(--tap);
+}
+
+/* ---------- Dialog ---------- */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.8);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 16px max(16px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  z-index: 50;
+}
+
+.dialog {
+  width: 100%;
+  max-width: 520px;
+  background: var(--surface);
+  border: 1px solid var(--pink);
+  border-radius: 20px;
+  padding: 20px;
+}
+
+.dialog h2 {
+  margin-top: 0;
+}
+
+/* ---------- Update bar ---------- */
+.update-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(env(safe-area-inset-top) + 8px) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--pink);
+}
+
+.update-bar span {
+  flex: 1;
+  font-weight: 600;
+}
+
+.update-bar .btn {
+  width: auto;
+  min-height: 48px;
+}
+
+.update-bar + .screen {
+  padding-top: 16px;
+}
+
+ol.steps {
+  padding-left: 1.3em;
+  margin: 0 0 12px;
+}
+
+ol.steps li {
+  margin-bottom: 6px;
+}
+
+.result-row {
+  margin-top: 14px;
+}
+
+.result-row .q {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.choice-row {
+  display: flex;
+  gap: 8px;
+}
+
+.choice-row .btn {
+  font-size: 0.95rem;
+  padding: 0 8px;
+}
+
+.choice-row .btn[aria-pressed='true'] {
+  background: var(--pink);
+  color: var(--on-pink);
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 12px;
+  margin: 8px 0;
+}
+
+.stat-grid .v {
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

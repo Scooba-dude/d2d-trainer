@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dev-dist/
+# Copied from node_modules by scripts/copy-ort.mjs before every dev/build
+public/ort/
+public/voices/
+.DS_Store
+*.local
+scripts/.lab-audio-tmp/
